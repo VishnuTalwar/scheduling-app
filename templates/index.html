@@ -1,0 +1,463 @@
+{% extends "base.html" %}
+
+{% block title %}Upload Data - Scheduling App{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header">
+                <h2 class="mb-0">
+                    <i class="bi bi-upload me-2"></i>
+                    Upload Scheduling Data
+                </h2>
+            </div>
+            <div class="card-body">
+                <div id="upload-section">
+                    <form id="upload-form" enctype="multipart/form-data">
+                        <div class="mb-3">
+                            <label for="file" class="form-label">Select Excel or CSV file:</label>
+                            <input type="file" class="form-control" id="file" name="file" accept=".csv,.xlsx,.xls" required>
+                            <div class="form-text">Supported formats: CSV, Excel (.xlsx, .xls)</div>
+                        </div>
+                        <button type="submit" class="btn btn-primary">
+                            <i class="bi bi-upload me-1"></i>
+                            Upload and Process
+                        </button>
+                        {% if existing_data %}
+                        <button type="button" class="btn btn-outline-secondary ms-2" id="clear-data-btn">
+                            <i class="bi bi-x me-1"></i>
+                            Clear Current Data
+                        </button>
+                        {% endif %}
+                    </form>
+                </div>
+
+                <div id="loading" class="loading text-center py-4">
+                    <div class="spinner-border text-primary" role="status">
+                        <span class="visually-hidden">Loading...</span>
+                    </div>
+                    <p class="mt-2">Processing file...</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="data-section" class="row mt-3" style="display: none;">
+    <div class="col-8">
+        <div class="card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h5 class="mb-0">
+                    <i class="bi bi-table me-2"></i>
+                    Data Overview
+                    <span id="filename-display" class="badge bg-secondary ms-2"></span>
+                </h5>
+                <div>
+                    <span id="selection-info" class="text-muted me-3">0 rows selected</span>
+                    <button id="select-all" class="btn btn-outline-primary btn-sm">
+                        <i class="bi bi-check-square"></i> All
+                    </button>
+                    <button id="clear-selection" class="btn btn-outline-secondary btn-sm ms-1">
+                        <i class="bi bi-square"></i> Clear
+                    </button>
+                </div>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-container">
+                    <table id="data-table" class="table table-striped table-hover compact-table mb-0">
+                        <thead class="sticky-header">
+                            <tr id="table-header"></tr>
+                        </thead>
+                        <tbody id="table-body" class="table-body-container"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-4">
+        <div class="card h-100">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-calendar-plus me-2"></i>
+                    Create Schedule
+                </h5>
+            </div>
+            <div class="card-body">
+                <form id="schedule-form">
+                    <div class="mb-3">
+                        <label for="schedule-name" class="form-label">Schedule Name *</label>
+                        <input type="text" class="form-control" id="schedule-name" required maxlength="100">
+                        <div class="form-text">
+                            <span id="name-feedback" class="text-muted">Enter a unique name for your schedule</span>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="schedule-description" class="form-label">Description</label>
+                        <textarea class="form-control" id="schedule-description" rows="2"></textarea>
+                    </div>
+
+                    <div class="schedule-panel p-3 mb-3">
+                        <h6 class="mb-3">
+                            <i class="bi bi-list-check me-1"></i>
+                            Selected Items (<span id="selected-count">0</span>)
+                        </h6>
+                        <div id="selected-items">
+                            <p class="text-muted text-center mb-0">
+                                <i class="bi bi-arrow-left me-1"></i>
+                                Select rows from the table
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="d-grid">
+                        <button type="submit" class="btn btn-success" disabled id="create-schedule-btn">
+                            <i class="bi bi-save me-1"></i>
+                            Create Schedule
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let currentData = [];
+let selectedRows = [];
+let columns = [];
+let isProcessing = false;
+const MAX_DISPLAY_ROWS = 1000;
+
+{% if existing_data %}
+currentData = {{ existing_data|tojson|safe }};
+columns = {{ existing_columns|tojson|safe }};
+{% endif %}
+
+$(document).ready(function() {
+    {% if existing_data %}
+    displayDataOptimized(currentData, columns);
+    $('#filename-display').text('{{ existing_filename }}');
+    $('#data-section').show();
+    {% endif %}
+
+    // Real-time schedule name validation
+    let nameCheckTimeout;
+    $('#schedule-name').on('input', function() {
+        const name = $(this).val().trim();
+        const $feedback = $('#name-feedback');
+        const $createBtn = $('#create-schedule-btn');
+
+        // Clear previous timeout
+        clearTimeout(nameCheckTimeout);
+
+        if (name.length === 0) {
+            $feedback.removeClass('text-success text-danger').addClass('text-muted')
+                    .text('Enter a unique name for your schedule');
+            return;
+        }
+
+        if (name.length < 2) {
+            $feedback.removeClass('text-success text-muted').addClass('text-danger')
+                    .text('Name must be at least 2 characters');
+            return;
+        }
+
+        // Show checking status
+        $feedback.removeClass('text-success text-danger').addClass('text-muted')
+                .html('<i class="bi bi-hourglass me-1"></i>Checking availability...');
+
+        // Debounce the name check
+        nameCheckTimeout = setTimeout(function() {
+            $.ajax({
+                url: '/check_schedule_name',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({name: name}),
+                success: function(response) {
+                    if (response.available) {
+                        $feedback.removeClass('text-danger text-muted').addClass('text-success')
+                                .html('<i class="bi bi-check-circle me-1"></i>' + response.message);
+                    } else {
+                        $feedback.removeClass('text-success text-muted').addClass('text-danger')
+                                .html('<i class="bi bi-x-circle me-1"></i>' + response.message);
+                    }
+                },
+                error: function() {
+                    $feedback.removeClass('text-success text-muted').addClass('text-warning')
+                            .html('<i class="bi bi-exclamation-triangle me-1"></i>Could not check name availability');
+                }
+            });
+        }, 500); // Wait 500ms after user stops typing
+    });
+
+    $('#clear-data-btn').click(function() {
+        if (confirm('Clear current data? You will need to upload again.')) {
+            showLoading();
+            $.post('/clear_session').done(() => location.reload());
+        }
+    });
+
+    $('#upload-form').on('submit', function(e) {
+        e.preventDefault();
+
+        if (isProcessing) return;
+        isProcessing = true;
+
+        const formData = new FormData();
+        formData.append('file', $('#file')[0].files[0]);
+
+        showLoading();
+
+        $.ajax({
+            url: '/upload',
+            type: 'POST',
+            data: formData,
+            processData: false,
+            contentType: false,
+            timeout: 30000,
+            success: function(response) {
+                hideLoading();
+
+                if (response.success) {
+                    currentData = response.data;
+                    columns = response.columns;
+                    displayDataOptimized(response.data, response.columns);
+                    $('#filename-display').text(response.filename);
+                    $('#data-section').show();
+
+                    selectedRows = [];
+                    updateSelectedDisplay();
+                } else {
+                    showError(response.error || 'Upload failed');
+                }
+            },
+            error: function(xhr) {
+                hideLoading();
+                const error = xhr.responseJSON?.error || 'Upload failed';
+                showError(error);
+            },
+            complete: function() {
+                isProcessing = false;
+            }
+        });
+    });
+
+    $(document).on('change', '.row-checkbox', function() {
+        const rowIndex = parseInt($(this).data('row'));
+        const isChecked = $(this).is(':checked');
+        const row = currentData[rowIndex];
+
+        if (isChecked) {
+            selectedRows.push(row);
+            $(this).closest('tr').addClass('selected-row');
+        } else {
+            selectedRows = selectedRows.filter(r => JSON.stringify(r) !== JSON.stringify(row));
+            $(this).closest('tr').removeClass('selected-row');
+        }
+
+        clearTimeout(window.updateTimeout);
+        window.updateTimeout = setTimeout(updateSelectedDisplay, 100);
+    });
+
+    $('#select-all').click(() => {
+        $('.row-checkbox').prop('checked', true);
+        selectedRows = [...currentData];
+        $('.row-checkbox').closest('tr').addClass('selected-row');
+        updateSelectedDisplay();
+    });
+
+    $('#clear-selection').click(() => {
+        $('.row-checkbox').prop('checked', false);
+        selectedRows = [];
+        $('.row-checkbox').closest('tr').removeClass('selected-row');
+        updateSelectedDisplay();
+    });
+
+    $('#schedule-form').on('submit', function(e) {
+        e.preventDefault();
+
+        const scheduleName = $('#schedule-name').val().trim();
+        const description = $('#schedule-description').val().trim();
+
+        if (!scheduleName || selectedRows.length === 0) {
+            showError('Please enter a schedule name and select at least one row');
+            return;
+        }
+
+        // Check for minimum name length
+        if (scheduleName.length < 2) {
+            showError('Schedule name must be at least 2 characters long');
+            return;
+        }
+
+        const $btn = $('#create-schedule-btn');
+        $btn.prop('disabled', true).html('<i class="bi bi-hourglass me-1"></i>Creating...');
+
+        $.ajax({
+            url: '/create_schedule',
+            type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify({
+                name: scheduleName,
+                description: description,
+                selected_rows: selectedRows
+            }),
+            success: function(response) {
+                if (response.success) {
+                    $('#schedule-name').val('');
+                    $('#schedule-description').val('');
+                    $('#clear-selection').click();
+
+                    if (confirm('Schedule created! View all schedules?')) {
+                        window.location.href = '/schedules';
+                    }
+                } else {
+                    showError(response.error || 'Creation failed');
+                }
+            },
+            error: function(xhr) {
+                let error = 'Failed to create schedule';
+                try {
+                    const response = JSON.parse(xhr.responseText);
+                    error = response.error || error;
+                } catch(e) {
+                    if (xhr.status === 400) {
+                        error = 'Invalid request - please check your input';
+                    }
+                }
+                showError(error);
+            },
+            complete: function() {
+                $btn.prop('disabled', false).html('<i class="bi bi-save me-1"></i>Create Schedule');
+            }
+        });
+    });
+});
+
+function displayDataOptimized(data, columns) {
+    const displayData = data.slice(0, MAX_DISPLAY_ROWS);
+    const isLimited = data.length > MAX_DISPLAY_ROWS;
+
+    let headerHtml = '<th style="width: 40px;"><input type="checkbox" id="header-checkbox"></th>';
+    columns.forEach(col => {
+        headerHtml += `<th>${escapeHtml(col)}</th>`;
+    });
+    $('#table-header').html(headerHtml);
+
+    const fragment = document.createDocumentFragment();
+    const tbody = document.getElementById('table-body');
+
+    displayData.forEach((row, index) => {
+        const tr = document.createElement('tr');
+
+        let cellHtml = `<td><input type="checkbox" class="row-checkbox" data-row="${index}"></td>`;
+        columns.forEach(col => {
+            const value = String(row[col] || '');
+            const truncated = value.length > 40 ? value.substring(0, 40) + '...' : value;
+            cellHtml += `<td title="${escapeHtml(value)}">${escapeHtml(truncated)}</td>`;
+        });
+
+        tr.innerHTML = cellHtml;
+        fragment.appendChild(tr);
+    });
+
+    tbody.innerHTML = '';
+    tbody.appendChild(fragment);
+
+    if (isLimited) {
+        const limitRow = document.createElement('tr');
+        limitRow.innerHTML = `<td colspan="${columns.length + 1}" class="text-center text-muted">
+            <em>Showing first ${MAX_DISPLAY_ROWS} rows of ${data.length} total</em>
+        </td>`;
+        tbody.appendChild(limitRow);
+    }
+
+    $('#header-checkbox').off('change').on('change', function() {
+        $(this).is(':checked') ? $('#select-all').click() : $('#clear-selection').click();
+    });
+}
+
+function updateSelectedDisplay() {
+    $('#selection-info').text(`${selectedRows.length} rows selected`);
+    $('#selected-count').text(selectedRows.length);
+    $('#create-schedule-btn').prop('disabled', selectedRows.length === 0);
+
+    const $container = $('#selected-items');
+
+    if (selectedRows.length === 0) {
+        $container.html('<p class="text-muted text-center mb-0"><i class="bi bi-arrow-left me-1"></i>Select rows from the table</p>');
+        return;
+    }
+
+    const displayItems = selectedRows.slice(0, 20);
+    const hasMore = selectedRows.length > 20;
+
+    let itemsHtml = '';
+    displayItems.forEach((row, index) => {
+        let displayText = getRowDisplayText(row);
+        itemsHtml += `
+            <div class="schedule-item">
+                <small class="text-muted">#${index + 1}</small>
+                <div class="fw-medium">${escapeHtml(displayText)}</div>
+            </div>`;
+    });
+
+    if (hasMore) {
+        itemsHtml += `<div class="text-center text-muted"><small>... and ${selectedRows.length - 20} more items</small></div>`;
+    }
+
+    $container.html(itemsHtml);
+}
+
+function getRowDisplayText(row) {
+    const keyFields = ['Kunde', 'Messstelle', 'Parameter', 'Häufigkeit'];
+    let displayText = '';
+
+    for (const field of keyFields) {
+        const value = row[field] || '';
+        if (value && value.toString().trim()) {
+            if (displayText) displayText += ' | ';
+            displayText += value.toString().substring(0, 25);
+            if (displayText.length > 80) break;
+        }
+    }
+
+    if (!displayText) {
+        const keys = Object.keys(row).slice(0, 2);
+        for (const key of keys) {
+            const value = row[key];
+            if (value && value.toString().trim()) {
+                if (displayText) displayText += ' | ';
+                displayText += `${key}: ${value.toString().substring(0, 15)}`;
+            }
+        }
+    }
+
+    return displayText || 'Row data';
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function showLoading() {
+    $('#loading').addClass('show');
+    $('#upload-section button').prop('disabled', true);
+}
+
+function hideLoading() {
+    $('#loading').removeClass('show');
+    $('#upload-section button').prop('disabled', false);
+}
+
+function showError(message) {
+    alert('Error: ' + message);
+}
+</script>
+{% endblock %}
